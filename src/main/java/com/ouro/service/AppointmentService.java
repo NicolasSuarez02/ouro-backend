@@ -23,6 +23,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Service
@@ -241,16 +242,28 @@ public class AppointmentService {
         }
     }
 
+    /**
+     * Mueve los eventos de Google Calendar al nuevo horario. Si alguno de los dos no tenía evento
+     * (por ejemplo, conectó Google después de reservar), se le crea uno con el horario nuevo.
+     */
     private void updateGoogleCalendarEvents(Appointment appointment) {
         try {
+            boolean created = false;
             if (appointment.getGoogleEventIdTherapist() != null) {
                 googleCalendarService.updateEventTime(appointment.getTherapist().getUser(),
                         appointment.getGoogleEventIdTherapist(), appointment.getStartAt(), appointment.getEndAt());
+            } else {
+                Optional<String> id = googleCalendarService.createEvent(appointment.getTherapist().getUser(), appointment, true);
+                if (id.isPresent()) { appointment.setGoogleEventIdTherapist(id.get()); created = true; }
             }
             if (appointment.getGoogleEventIdClient() != null) {
                 googleCalendarService.updateEventTime(appointment.getUser(),
                         appointment.getGoogleEventIdClient(), appointment.getStartAt(), appointment.getEndAt());
+            } else {
+                Optional<String> id = googleCalendarService.createEvent(appointment.getUser(), appointment, false);
+                if (id.isPresent()) { appointment.setGoogleEventIdClient(id.get()); created = true; }
             }
+            if (created) appointmentRepository.save(appointment);
         } catch (Exception e) {
             log.error("Error actualizando eventos de Google Calendar para turno {}: {}", appointment.getId(), e.getMessage());
         }

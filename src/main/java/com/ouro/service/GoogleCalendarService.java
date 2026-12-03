@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -29,7 +30,9 @@ public class GoogleCalendarService {
     private static final DateTimeFormatter ISO_LOCAL = DateTimeFormatter.ISO_LOCAL_DATE_TIME;
 
     private final GoogleCalendarOAuthService oAuthService;
-    private final RestTemplate restTemplate = new RestTemplate();
+    // El RestTemplate por defecto (HttpURLConnection) no soporta PATCH: "Invalid HTTP method: PATCH".
+    // Con el cliente HTTP del JDK sí, y es lo que usa updateEventTime al reprogramar un turno.
+    private final RestTemplate restTemplate = new RestTemplate(new JdkClientHttpRequestFactory());
 
     @Autowired
     public GoogleCalendarService(GoogleCalendarOAuthService oAuthService) {
