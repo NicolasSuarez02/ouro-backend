@@ -687,7 +687,7 @@ public class AppointmentService {
         updateGoogleCalendarEvents(saved);
         notifyClientOfReschedule(oldStartAt, saved);
 
-        log.info("Turno {} reprogramado al slot {} por terapeuta userId={}", appointmentId, newTimeSlotId, userId);
+        log.info("Turno {} reprogramado al slot {} por terapeuta userId={}", appointmentId, newSlot.getId(), userId);
         return new AppointmentDTO.AppointmentResponse(saved);
     }
 
