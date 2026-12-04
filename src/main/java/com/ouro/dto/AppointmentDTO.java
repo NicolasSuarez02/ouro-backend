@@ -3,6 +3,7 @@ package com.ouro.dto;
 import com.ouro.entity.Appointment;
 import com.ouro.entity.TimeSlot;
 import jakarta.validation.constraints.NotNull;
+import java.time.LocalDateTime;
 import java.util.List;
 
 public class AppointmentDTO {
@@ -10,13 +11,18 @@ public class AppointmentDTO {
     // Request para reprogramar un turno
     public static class RescheduleRequest {
 
-        @NotNull(message = "newTimeSlotId es requerido")
+        // Uno de los dos: un horario existente de la agenda, o una fecha/hora libre (hora de Argentina)
         private Integer newTimeSlotId;
+
+        private LocalDateTime newStartAt;
 
         public RescheduleRequest() {}
 
         public Integer getNewTimeSlotId() { return newTimeSlotId; }
         public void setNewTimeSlotId(Integer newTimeSlotId) { this.newTimeSlotId = newTimeSlotId; }
+
+        public LocalDateTime getNewStartAt() { return newStartAt; }
+        public void setNewStartAt(LocalDateTime newStartAt) { this.newStartAt = newStartAt; }
     }
 
     // Request para reservar un turno

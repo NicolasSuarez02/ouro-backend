@@ -643,7 +643,8 @@ public class AppointmentService {
      * Libera el slot anterior y limpia las URLs de Zoom (se regeneran al iniciar sesión).
      */
     @Transactional
-    public AppointmentDTO.AppointmentResponse rescheduleAppointment(Integer appointmentId, Integer newTimeSlotId, Integer userId) {
+    public AppointmentDTO.AppointmentResponse rescheduleAppointment(Integer appointmentId, Integer newTimeSlotId,
+                                                                    LocalDateTime newStartAt, Integer userId) {
         Appointment appointment = appointmentRepository.findById(appointmentId)
                 .orElseThrow(() -> new RuntimeException("Turno no encontrado"));
 
@@ -656,20 +657,14 @@ public class AppointmentService {
             throw new RuntimeException("Solo se pueden reprogramar turnos con estado Reservado");
         }
 
-        TimeSlot newSlot = timeSlotRepository.findByIdForUpdate(newTimeSlotId)
-                .orElseThrow(() -> new RuntimeException("El slot seleccionado no existe"));
+        TimeSlot newSlot = resolveTargetSlot(appointment, newTimeSlotId, newStartAt, appointmentId);
 
-        if (newSlot.getStatus() != TimeSlot.SlotStatus.FREE) {
-            throw new RuntimeException("El horario seleccionado ya no está disponible");
-        }
-
-        if (!newSlot.getTherapist().getId().equals(appointment.getTherapist().getId())) {
-            throw new RuntimeException("El slot no pertenece a tu agenda");
-        }
-
-        // Liberar slot viejo
+        // Liberar slot viejo. Si se pisa con el horario nuevo (ej. adelantar media hora) queda
+        // bloqueado en vez de libre, para que ningún cliente pueda reservar encima del turno.
         timeSlotRepository.findByAppointmentId(appointmentId).ifPresent(oldSlot -> {
-            oldSlot.setStatus(TimeSlot.SlotStatus.FREE);
+            boolean overlapsNew = oldSlot.getStartAt().isBefore(newSlot.getEndAt())
+                    && oldSlot.getEndAt().isAfter(newSlot.getStartAt());
+            oldSlot.setStatus(overlapsNew ? TimeSlot.SlotStatus.BLOCKED : TimeSlot.SlotStatus.FREE);
             oldSlot.setAppointment(null);
             timeSlotRepository.save(oldSlot);
         });
@@ -702,7 +697,8 @@ public class AppointmentService {
      * un Appointment nuevo, sin pago, directamente en estado RESERVED.
      */
     @Transactional
-    public AppointmentDTO.AppointmentResponse rebookCancelledAppointment(Integer cancelledAppointmentId, Integer newTimeSlotId, Integer userId) {
+    public AppointmentDTO.AppointmentResponse rebookCancelledAppointment(Integer cancelledAppointmentId, Integer newTimeSlotId,
+                                                                         LocalDateTime newStartAt, Integer userId) {
         Appointment cancelled = appointmentRepository.findById(cancelledAppointmentId)
                 .orElseThrow(() -> new RuntimeException("Turno no encontrado"));
 
@@ -715,16 +711,8 @@ public class AppointmentService {
             throw new RuntimeException("Solo se pueden reprogramar turnos cancelados");
         }
 
-        TimeSlot newSlot = timeSlotRepository.findByIdForUpdate(newTimeSlotId)
-                .orElseThrow(() -> new RuntimeException("El slot seleccionado no existe"));
-
-        if (newSlot.getStatus() != TimeSlot.SlotStatus.FREE) {
-            throw new RuntimeException("El horario seleccionado ya no está disponible");
-        }
-
-        if (!newSlot.getTherapist().getId().equals(cancelled.getTherapist().getId())) {
-            throw new RuntimeException("El slot no pertenece a tu agenda");
-        }
+        // El turno cancelado ya no tiene slot asociado, así que no hay nada que excluir
+        TimeSlot newSlot = resolveTargetSlot(cancelled, newTimeSlotId, newStartAt, null);
 
         Appointment appointment = new Appointment();
         appointment.setTherapist(cancelled.getTherapist());
@@ -748,6 +736,94 @@ public class AppointmentService {
 
         log.info("Turno {} generado a partir del cancelado {} por terapeuta userId={}", saved.getId(), cancelledAppointmentId, userId);
         return new AppointmentDTO.AppointmentResponse(saved);
+    }
+
+    /**
+     * Resuelve el horario destino al reprogramar. Puede ser un slot existente de la agenda
+     * (newTimeSlotId) o una fecha/hora libre elegida por la terapeuta (newStartAt, hora ART),
+     * aunque no exista como slot o esté dentro de la anticipación mínima.
+     *
+     * Con hora libre: si ya hay un slot libre o bloqueado exactamente en ese horario se reutiliza;
+     * si no, se crea uno con la misma duración del turno. Los slots libres que se pisan con el
+     * nuevo horario se bloquean (se pueden restaurar después) para que nadie reserve encima.
+     * Falla solo si se superpone con otro turno reservado.
+     *
+     * @param ownAppointmentId turno que se está moviendo: su propio slot no cuenta como conflicto
+     */
+    private TimeSlot resolveTargetSlot(Appointment appointment, Integer newTimeSlotId,
+                                       LocalDateTime newStartAt, Integer ownAppointmentId) {
+        Integer therapistId = appointment.getTherapist().getId();
+
+        if (newTimeSlotId != null) {
+            TimeSlot slot = timeSlotRepository.findByIdForUpdate(newTimeSlotId)
+                    .orElseThrow(() -> new RuntimeException("El slot seleccionado no existe"));
+            if (slot.getStatus() != TimeSlot.SlotStatus.FREE) {
+                throw new RuntimeException("El horario seleccionado ya no está disponible");
+            }
+            if (!slot.getTherapist().getId().equals(therapistId)) {
+                throw new RuntimeException("El slot no pertenece a tu agenda");
+            }
+            return slot;
+        }
+
+        if (newStartAt == null) {
+            throw new RuntimeException("Elegí un horario para el turno");
+        }
+
+        LocalDateTime start = newStartAt.withSecond(0).withNano(0);
+        if (!start.isAfter(LocalDateTime.now(ART))) {
+            throw new RuntimeException("El nuevo horario tiene que ser en el futuro");
+        }
+        if (ownAppointmentId != null && start.equals(appointment.getStartAt())) {
+            throw new RuntimeException("El turno ya está en ese horario");
+        }
+
+        long minutes = java.time.Duration.between(appointment.getStartAt(), appointment.getEndAt()).toMinutes();
+        if (minutes <= 0) minutes = 60;
+        LocalDateTime end = start.plusMinutes(minutes);
+
+        List<TimeSlot> overlapping = timeSlotRepository.findOverlapping(therapistId, start, end).stream()
+                .filter(s -> ownAppointmentId == null || s.getAppointment() == null
+                        || !s.getAppointment().getId().equals(ownAppointmentId))
+                .collect(Collectors.toList());
+
+        Optional<TimeSlot> conflict = overlapping.stream()
+                .filter(s -> s.getStatus() == TimeSlot.SlotStatus.RESERVED)
+                .findFirst();
+        if (conflict.isPresent()) {
+            throw new RuntimeException("Ya tenés otro turno reservado de "
+                    + conflict.get().getStartAt().format(TIME_FMT) + " a "
+                    + conflict.get().getEndAt().format(TIME_FMT) + " ese día");
+        }
+
+        Optional<TimeSlot> exact = overlapping.stream()
+                .filter(s -> s.getStartAt().equals(start) && s.getEndAt().equals(end))
+                .findFirst();
+
+        // Bloquear los demás slots libres que se pisan con el horario nuevo
+        for (TimeSlot s : overlapping) {
+            if (exact.isPresent() && s.getId().equals(exact.get().getId())) continue;
+            if (s.getStatus() == TimeSlot.SlotStatus.FREE) {
+                s.setStatus(TimeSlot.SlotStatus.BLOCKED);
+                timeSlotRepository.save(s);
+            }
+        }
+
+        if (exact.isPresent()) {
+            TimeSlot slot = timeSlotRepository.findByIdForUpdate(exact.get().getId())
+                    .orElseThrow(() -> new RuntimeException("El horario seleccionado ya no está disponible"));
+            if (slot.getStatus() == TimeSlot.SlotStatus.RESERVED) {
+                throw new RuntimeException("El horario seleccionado ya no está disponible");
+            }
+            return slot;
+        }
+
+        TimeSlot slot = new TimeSlot();
+        slot.setTherapist(appointment.getTherapist());
+        slot.setStartAt(start);
+        slot.setEndAt(end);
+        slot.setStatus(TimeSlot.SlotStatus.FREE);
+        return timeSlotRepository.save(slot);
     }
 
     private void notifyClientOfRebookedAppointment(Appointment cancelled, Appointment saved) {

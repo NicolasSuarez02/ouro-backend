@@ -122,7 +122,7 @@ public class AppointmentController {
         try {
             Integer userId = currentUserId();
             AppointmentDTO.AppointmentResponse response =
-                    appointmentService.rescheduleAppointment(id, request.getNewTimeSlotId(), userId);
+                    appointmentService.rescheduleAppointment(id, request.getNewTimeSlotId(), request.getNewStartAt(), userId);
             return new ResponseEntity<>(response, HttpStatus.OK);
         } catch (RuntimeException e) {
             Map<String, Object> error = new HashMap<>();
@@ -139,7 +139,7 @@ public class AppointmentController {
         try {
             Integer userId = currentUserId();
             AppointmentDTO.AppointmentResponse response =
-                    appointmentService.rebookCancelledAppointment(id, request.getNewTimeSlotId(), userId);
+                    appointmentService.rebookCancelledAppointment(id, request.getNewTimeSlotId(), request.getNewStartAt(), userId);
             return new ResponseEntity<>(response, HttpStatus.OK);
         } catch (RuntimeException e) {
             Map<String, Object> error = new HashMap<>();
